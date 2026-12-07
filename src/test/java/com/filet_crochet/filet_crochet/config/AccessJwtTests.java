@@ -215,6 +215,11 @@ class AccessJwtTests {
         expectAllowed(mvc.perform(get("/actuator/metrics/jvm.memory.used")));
     }
 
+    @Test
+    void prometheusNeedsNoToken() throws Exception {
+        expectAllowed(mvc.perform(get("/actuator/prometheus")));
+    }
+
     private void expectRejected(String token) throws Exception {
         mvc.perform(read().header(HEADER, token)).andExpect(status().isUnauthorized());
     }
