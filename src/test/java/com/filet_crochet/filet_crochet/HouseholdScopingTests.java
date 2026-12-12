@@ -175,13 +175,13 @@ class HouseholdScopingTests {
                 .andExpect(status().isNoContent());
         mvc.perform(delete("/api/patterns/" + rose).with(as(SAM, samHome))).andExpect(status().isNoContent());
 
-        assertThat(samsStream.getResponse().getContentAsString())
+        assertThat(sse(samsStream))
                 .contains("data:{\"resource\":\"patterns\",\"action\":\"created\",\"id\":\"" + rose + "\"}")
                 .contains("data:{\"resource\":\"patterns\",\"action\":\"updated\",\"id\":\"" + rose + "\"}")
                 .contains("data:{\"resource\":\"progress\",\"action\":\"updated\",\"id\":\"" + rose + "\"}")
                 .contains("data:{\"resource\":\"progress\",\"action\":\"deleted\",\"id\":\"" + rose + "\"}")
                 .contains("data:{\"resource\":\"patterns\",\"action\":\"deleted\",\"id\":\"" + rose + "\"}");
-        assertThat(kimsStream.getResponse().getContentAsString()).doesNotContain("event:change");
+        assertThat(sse(kimsStream)).doesNotContain("event:change");
     }
 
     private ResultActions createPattern(String email, String household, String name) throws Exception {
@@ -221,5 +221,13 @@ class HouseholdScopingTests {
                 .append("members", List.of(new Document("email", email).append("role", "ADMIN")))
                 .append("deletedAt", null));
         return id.toHexString();
+    }
+
+    /**
+     * The event stream as the SSE spec reads it: one space after a field's colon is dropped, so
+     * {@code data: {...}} (Spring Framework 7.1+) and {@code data:{...}} (7.0) compare the same.
+     */
+    private static String sse(MvcResult stream) throws Exception {
+        return stream.getResponse().getContentAsString().replaceAll("(?m)^(\\w+): ", "$1:");
     }
 }
