@@ -1,5 +1,6 @@
 package com.filet_crochet.filet_crochet.config;
 
+import com.filet_crochet.filet_crochet.repositories.CountersRepository;
 import com.filet_crochet.filet_crochet.repositories.PatternsRepositoryImpl;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
@@ -32,14 +33,20 @@ class ApplicationConfiguration {
     }
 
     /**
-     * Patterns are always looked up by household. Created at startup rather than through
+     * Patterns and counters are always looked up by household, and counters listed by their last
+     * change. Created at startup rather than through
      * auto-index creation (which is off). Tests without a database turn it off with
      * app.mongo.create-indexes=false.
      */
     @Bean
     @ConditionalOnProperty(name = "app.mongo.create-indexes", matchIfMissing = true)
     SmartInitializingSingleton indexInitializer(MongoTemplate mongo) {
-        return () -> mongo.indexOps(PatternsRepositoryImpl.PATTERNS_COLLECTION)
-                .createIndex(new Index().on("householdId", Sort.Direction.ASC).named("householdId"));
+        return () -> {
+            mongo.indexOps(PatternsRepositoryImpl.PATTERNS_COLLECTION)
+                    .createIndex(new Index().on("householdId", Sort.Direction.ASC).named("householdId"));
+            mongo.indexOps(CountersRepository.COUNTERS_COLLECTION)
+                    .createIndex(new Index().on("householdId", Sort.Direction.ASC)
+                            .on("updatedAt", Sort.Direction.DESC).named("householdId_updatedAt"));
+        };
     }
 }

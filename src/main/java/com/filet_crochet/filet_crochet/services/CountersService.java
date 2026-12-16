@@ -1,0 +1,50 @@
+package com.filet_crochet.filet_crochet.services;
+
+import com.filet_crochet.filet_crochet.dto.CounterDto;
+import com.filet_crochet.filet_crochet.repositories.CountersRepository;
+import org.bson.types.ObjectId;
+import org.springframework.stereotype.Service;
+
+import java.util.List;
+import java.util.Optional;
+
+/** Row counters, shared by everyone in a household. */
+@Service
+public class CountersService {
+    /** Keeps the list, and what one household can store, bounded. */
+    public static final int MAX_PER_HOUSEHOLD = 200;
+
+    private final CountersRepository counters;
+
+    public CountersService(CountersRepository counters) {
+        this.counters = counters;
+    }
+
+    public List<CounterDto> getCounters(String householdId) {
+        return counters.findAll(householdId);
+    }
+
+    public Optional<CounterDto> getById(String householdId, String id) {
+        return counters.findById(householdId, new ObjectId(id));
+    }
+
+    /** A new counter at zero, or empty when the household already has the most it can. */
+    public Optional<CounterDto> create(String householdId, String title) {
+        if (counters.countAll(householdId) >= MAX_PER_HOUSEHOLD) {
+            return Optional.empty();
+        }
+        return Optional.of(counters.create(householdId, title.trim()));
+    }
+
+    public Optional<CounterDto> rename(String householdId, String id, String title) {
+        return counters.rename(householdId, new ObjectId(id), title.trim());
+    }
+
+    public Optional<CounterDto> step(String householdId, String id, int delta) {
+        return counters.step(householdId, new ObjectId(id), delta);
+    }
+
+    public boolean delete(String householdId, String id) {
+        return counters.delete(householdId, new ObjectId(id));
+    }
+}
