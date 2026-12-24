@@ -37,6 +37,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -138,6 +139,18 @@ class CountersTests {
     }
 
     @Test
+    void aResetCanBeUndoneBySettingTheOldCountBack() throws Exception {
+        String scarf = id(create(SAM, samHome, "Scarf"));
+        step(SAM, samHome, scarf, 1);
+        step(SAM, samHome, scarf, 1);
+        step(SAM, samHome, scarf, 1);
+
+        setCount(SAM, samHome, scarf, 0).andExpect(status().isOk()).andExpect(jsonPath("$.count").value(0));
+        setCount(SAM, samHome, scarf, 3).andExpect(status().isOk()).andExpect(jsonPath("$.count").value(3));
+        step(ALEX, samHome, scarf, 1).andExpect(jsonPath("$.count").value(4));
+    }
+
+    @Test
     void tapsFromManyDevicesAtOnceAllLand() throws Exception {
         String scarf = id(create(SAM, samHome, "Scarf"));
         List<Callable<Object>> taps = new ArrayList<>();
@@ -171,6 +184,7 @@ class CountersTests {
         mvc.perform(json(patch("/api/counters/" + scarf), "{\"title\":\"Mine\"}").with(as(KIM, kimHome)))
                 .andExpect(status().isNotFound());
         step(KIM, kimHome, scarf, 1).andExpect(status().isNotFound());
+        setCount(KIM, kimHome, scarf, 5).andExpect(status().isNotFound());
         mvc.perform(json(delete("/api/counters/" + scarf), null).with(as(KIM, kimHome))).andExpect(status().isNotFound());
 
         mvc.perform(get("/api/counters/" + scarf).with(as(SAM, samHome)))
@@ -195,6 +209,9 @@ class CountersTests {
         step(SAM, samHome, scarf, 2).andExpect(status().isBadRequest());
         step(SAM, samHome, scarf, 0).andExpect(status().isBadRequest());
         mvc.perform(json(post("/api/counters/" + scarf + "/step"), "{}").with(as(SAM, samHome)))
+                .andExpect(status().isBadRequest());
+        setCount(SAM, samHome, scarf, -1).andExpect(status().isBadRequest());
+        mvc.perform(json(put("/api/counters/" + scarf + "/count"), "{}").with(as(SAM, samHome)))
                 .andExpect(status().isBadRequest());
         mvc.perform(get("/api/counters/not-an-id").with(as(SAM, samHome))).andExpect(status().isBadRequest());
         mvc.perform(get("/api/counters/" + scarf).with(as(SAM, samHome))).andExpect(jsonPath("$.count").value(0));
@@ -235,6 +252,7 @@ class CountersTests {
 
         String scarf = id(create(SAM, samHome, "Scarf"));
         step(SAM, samHome, scarf, 1).andExpect(status().isOk());
+        setCount(SAM, samHome, scarf, 0).andExpect(status().isOk());
         mvc.perform(json(delete("/api/counters/" + scarf), null).with(as(SAM, samHome))).andExpect(status().isNoContent());
 
         assertThat(sse(samsStream))
@@ -254,6 +272,11 @@ class CountersTests {
 
     private ResultActions step(String email, String household, String id, int delta) throws Exception {
         return mvc.perform(json(post("/api/counters/" + id + "/step"), "{\"delta\":" + delta + "}")
+                .with(as(email, household)));
+    }
+
+    private ResultActions setCount(String email, String household, String id, int count) throws Exception {
+        return mvc.perform(json(put("/api/counters/" + id + "/count"), "{\"count\":" + count + "}")
                 .with(as(email, household)));
     }
 

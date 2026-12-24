@@ -65,6 +65,13 @@ public class CountersRepository {
         return stepped != null ? Optional.of(stepped) : findById(householdId, id);
     }
 
+    /** Sets the count outright, for a reset or its undo. Empty when the household has no such counter. */
+    public Optional<CounterDto> setCount(String householdId, ObjectId id, int count) {
+        var update = new Update().set("count", count).set("updatedAt", LocalDateTime.now());
+        return Optional.ofNullable(mongoTemplate.findAndModify(new Query(byIdIn(householdId, id)), update,
+                FindAndModifyOptions.options().returnNew(true), CounterDto.class, COUNTERS_COLLECTION));
+    }
+
     public boolean delete(String householdId, ObjectId id) {
         return mongoTemplate.remove(new Query(byIdIn(householdId, id)), COUNTERS_COLLECTION).getDeletedCount() > 0;
     }

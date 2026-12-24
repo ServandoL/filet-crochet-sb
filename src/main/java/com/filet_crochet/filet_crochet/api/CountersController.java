@@ -1,5 +1,6 @@
 package com.filet_crochet.filet_crochet.api;
 
+import com.filet_crochet.filet_crochet.dto.CounterCountDto;
 import com.filet_crochet.filet_crochet.dto.CounterDto;
 import com.filet_crochet.filet_crochet.dto.CounterStepDto;
 import com.filet_crochet.filet_crochet.dto.CounterTitleDto;
@@ -78,6 +79,19 @@ public class CountersController {
             CurrentMember member, @PathVariable @ValidObjectId(message = "Invalid counter ID") String id,
             @Valid @RequestBody CounterStepDto body) {
         return countersService.step(member.householdId(), id, body.delta())
+                .map(counter -> {
+                    events.publish(member, "counters", Action.UPDATED, id);
+                    return ResponseEntity.ok(counter);
+                })
+                .orElse(ResponseEntity.notFound().build());
+    }
+
+    /** Sets the count: 0 resets the counter, and sending the old count back undoes the reset. */
+    @PutMapping("/{id}/count")
+    public ResponseEntity<CounterDto> setCount(
+            CurrentMember member, @PathVariable @ValidObjectId(message = "Invalid counter ID") String id,
+            @Valid @RequestBody CounterCountDto body) {
+        return countersService.setCount(member.householdId(), id, body.count())
                 .map(counter -> {
                     events.publish(member, "counters", Action.UPDATED, id);
                     return ResponseEntity.ok(counter);

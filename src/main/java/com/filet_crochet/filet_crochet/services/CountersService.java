@@ -44,6 +44,10 @@ public class CountersService {
         return counters.step(householdId, new ObjectId(id), delta);
     }
 
+    public Optional<CounterDto> setCount(String householdId, String id, int count) {
+        return counters.setCount(householdId, new ObjectId(id), count);
+    }
+
     public boolean delete(String householdId, String id) {
         return counters.delete(householdId, new ObjectId(id));
     }
