@@ -1,6 +1,7 @@
 package com.filet_crochet.filet_crochet.services;
 
 import com.filet_crochet.filet_crochet.dto.CounterDto;
+import com.filet_crochet.filet_crochet.dto.CounterHistoryEntryDto;
 import com.filet_crochet.filet_crochet.repositories.CountersRepository;
 import org.bson.types.ObjectId;
 import org.springframework.stereotype.Service;
@@ -46,6 +47,23 @@ public class CountersService {
 
     public Optional<CounterDto> setCount(String householdId, String id, int count) {
         return counters.setCount(householdId, new ObjectId(id), count);
+    }
+
+    public Optional<CounterDto> startTimer(String householdId, String id) {
+        return counters.startTimer(householdId, new ObjectId(id));
+    }
+
+    public Optional<CounterDto> stopTimer(String householdId, String id) {
+        return counters.stopTimer(householdId, new ObjectId(id));
+    }
+
+    public Optional<CounterDto> setTimerTotal(String householdId, String id, long totalTimeMs) {
+        return counters.setTimerTotal(householdId, new ObjectId(id), totalTimeMs);
+    }
+
+    /** What was done to the counter, newest first. */
+    public Optional<List<CounterHistoryEntryDto>> history(String householdId, String id) {
+        return counters.history(householdId, new ObjectId(id));
     }
 
     public boolean delete(String householdId, String id) {

@@ -31,6 +31,9 @@ import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.endsWith;
+import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.empty;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -262,6 +265,185 @@ class CountersTests {
         assertThat(sse(kimsStream)).doesNotContain("event:change");
     }
 
+    @Test
+    void theHistoryRecordsStepsAndCountChangesNewestFirst() throws Exception {
+        String scarf = id(create(SAM, samHome, "Scarf"));
+        step(SAM, samHome, scarf, 1);
+        step(ALEX, samHome, scarf, 1);
+        step(SAM, samHome, scarf, -1);
+        setCount(SAM, samHome, scarf, 0);
+        setCount(SAM, samHome, scarf, 0);    // already 0: nothing to record
+        step(SAM, samHome, scarf, -1);       // stays at 0: nothing to record
+        setCount(SAM, samHome, scarf, 1);    // the undo
+
+        history(SAM, samHome, scarf).andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(5)))
+                .andExpect(jsonPath("$[*].type", contains("count", "count", "step", "step", "step")))
+                .andExpect(jsonPath("$[0].from").value(0)).andExpect(jsonPath("$[0].to").value(1))
+                .andExpect(jsonPath("$[1].from").value(1)).andExpect(jsonPath("$[1].to").value(0))
+                .andExpect(jsonPath("$[2].delta").value(-1)).andExpect(jsonPath("$[2].to").value(1))
+                .andExpect(jsonPath("$[3].delta").value(1)).andExpect(jsonPath("$[3].to").value(2))
+                .andExpect(jsonPath("$[4].delta").value(1)).andExpect(jsonPath("$[4].to").value(1))
+                .andExpect(jsonPath("$[0].at", endsWith("Z")))
+                .andExpect(jsonPath("$[4].from").doesNotExist());
+
+        // The history never comes with the counter itself.
+        mvc.perform(get("/api/counters/" + scarf).with(as(SAM, samHome))).andExpect(jsonPath("$.history").doesNotExist());
+        list(SAM, samHome).andExpect(jsonPath("$[0].history").doesNotExist());
+        step(SAM, samHome, scarf, 1).andExpect(jsonPath("$.history").doesNotExist());
+    }
+
+    @Test
+    void theHistoryKeepsTheNewest500Entries() throws Exception {
+        String scarf = id(create(SAM, samHome, "Scarf"));
+        List<Document> old = new ArrayList<>();
+        for (int i = 0; i < 500; i++) {
+            old.add(new Document("at", new Date()).append("type", "step").append("delta", 1).append("to", (long) i));
+        }
+        mongo.getCollection("COUNTERS").updateOne(new Document("_id", new ObjectId(scarf)),
+                new Document("$set", new Document("history", old)));
+
+        step(SAM, samHome, scarf, 1);
+        history(SAM, samHome, scarf)
+                .andExpect(jsonPath("$", hasSize(500)))
+                .andExpect(jsonPath("$[0].to").value(1))
+                .andExpect(jsonPath("$[499].to").value(1));  // the oldest, to 0, is gone
+    }
+
+    @Test
+    void theTimerAddsEachSessionToTheTotalOnce() throws Exception {
+        String scarf = id(create(SAM, samHome, "Scarf"));
+        mvc.perform(get("/api/counters/" + scarf).with(as(SAM, samHome)))
+                .andExpect(jsonPath("$.totalTimeMs").value(0))
+                .andExpect(jsonPath("$.timerStartedAt").value(nullValue()));
+
+        String startedAt = JsonPath.read(timer(SAM, samHome, scarf, "start").andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(), "$.timerStartedAt");
+        assertThat(startedAt).endsWith("Z");
+        // Starting again, from another device, keeps the first start.
+        timer(ALEX, samHome, scarf, "start").andExpect(jsonPath("$.timerStartedAt").value(startedAt));
+
+        Thread.sleep(50);
+        String stopped = timer(SAM, samHome, scarf, "stop").andExpect(status().isOk())
+                .andExpect(jsonPath("$.timerStartedAt").value(nullValue()))
+                .andReturn().getResponse().getContentAsString();
+        long total = ((Number) JsonPath.read(stopped, "$.totalTimeMs")).longValue();
+        assertThat(total).isGreaterThanOrEqualTo(50);
+        timer(ALEX, samHome, scarf, "stop").andExpect(jsonPath("$.totalTimeMs").value(total));
+
+        history(SAM, samHome, scarf)
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].type").value("timer"))
+                .andExpect(jsonPath("$[0].startedAt").value(startedAt))
+                .andExpect(jsonPath("$[0].durationMs").value(total));
+    }
+
+    @Test
+    void aSessionStoppedFromManyDevicesAtOnceCountsOnce() throws Exception {
+        String scarf = id(create(SAM, samHome, "Scarf"));
+        mongo.getCollection("COUNTERS").updateOne(new Document("_id", new ObjectId(scarf)), new Document("$set",
+                new Document("timerStartedAt", new Date(System.currentTimeMillis() - 60_000)).append("totalTimeMs", 1_000L)));
+
+        List<Callable<Object>> stops = new ArrayList<>();
+        IntStream.range(0, 10).forEach(i -> stops.add(() -> counters.stopTimer(samHome, scarf)));
+        try (var pool = Executors.newFixedThreadPool(10)) {
+            for (var stop : pool.invokeAll(stops)) {
+                stop.get();
+            }
+        }
+        var counter = counters.getById(samHome, scarf).orElseThrow();
+        assertThat(counter.timerStartedAt()).isNull();
+        assertThat(counter.totalTimeMs()).isBetween(61_000L, 71_000L);
+        history(SAM, samHome, scarf).andExpect(jsonPath("$", hasSize(1)));
+    }
+
+    @Test
+    void aTimerResetCanBeUndoneBySettingTheOldTotalBack() throws Exception {
+        String scarf = id(create(SAM, samHome, "Scarf"));
+        mongo.getCollection("COUNTERS").updateOne(new Document("_id", new ObjectId(scarf)),
+                new Document("$set", new Document("totalTimeMs", 3_600_000L)));
+
+        setTimer(SAM, samHome, scarf, 0).andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalTimeMs").value(0));
+        setTimer(SAM, samHome, scarf, 3_600_000L).andExpect(jsonPath("$.totalTimeMs").value(3_600_000));
+        history(SAM, samHome, scarf)
+                .andExpect(jsonPath("$[*].type", contains("timer-set", "timer-set")))
+                .andExpect(jsonPath("$[0].from").value(0)).andExpect(jsonPath("$[0].to").value(3_600_000))
+                .andExpect(jsonPath("$[1].from").value(3_600_000)).andExpect(jsonPath("$[1].to").value(0));
+
+        // A reset while the timer runs pauses it, and counts the running session in what it was.
+        mongo.getCollection("COUNTERS").updateOne(new Document("_id", new ObjectId(scarf)),
+                new Document("$set", new Document("timerStartedAt", new Date(System.currentTimeMillis() - 60_000))));
+        setTimer(SAM, samHome, scarf, 0).andExpect(jsonPath("$.timerStartedAt").value(nullValue()))
+                .andExpect(jsonPath("$.totalTimeMs").value(0));
+        String latest = history(SAM, samHome, scarf).andReturn().getResponse().getContentAsString();
+        assertThat(((Number) JsonPath.read(latest, "$[0].from")).longValue()).isBetween(3_660_000L, 3_670_000L);
+    }
+
+    @Test
+    void resettingTheCountLeavesTheTimerAndHistoryAlone() throws Exception {
+        String scarf = id(create(SAM, samHome, "Scarf"));
+        mongo.getCollection("COUNTERS").updateOne(new Document("_id", new ObjectId(scarf)),
+                new Document("$set", new Document("totalTimeMs", 5_000L)));
+        step(SAM, samHome, scarf, 1);
+        setCount(SAM, samHome, scarf, 0).andExpect(jsonPath("$.totalTimeMs").value(5_000));
+        history(SAM, samHome, scarf).andExpect(jsonPath("$", hasSize(2)));
+    }
+
+    @Test
+    void aCounterFromBeforeTheTimerStartsAtNoTime() throws Exception {
+        var legacy = new ObjectId();
+        mongo.getCollection("COUNTERS").insertOne(new Document("_id", legacy).append("title", "Old scarf")
+                .append("count", 7).append("householdId", new ObjectId(samHome)).append("updatedAt", new Date()));
+        String id = legacy.toHexString();
+
+        mvc.perform(get("/api/counters/" + id).with(as(SAM, samHome)))
+                .andExpect(jsonPath("$.totalTimeMs").value(0))
+                .andExpect(jsonPath("$.timerStartedAt").value(nullValue()));
+        history(SAM, samHome, id).andExpect(status().isOk()).andExpect(jsonPath("$", empty()));
+        timer(SAM, samHome, id, "start").andExpect(jsonPath("$.timerStartedAt").isNotEmpty());
+        timer(SAM, samHome, id, "stop").andExpect(jsonPath("$.timerStartedAt").value(nullValue()));
+        step(SAM, samHome, id, 1).andExpect(jsonPath("$.count").value(8));
+    }
+
+    @Test
+    void anotherHouseholdsTimerAndHistoryCantBeSeenOrChanged() throws Exception {
+        String scarf = id(create(SAM, samHome, "Scarf"));
+        step(SAM, samHome, scarf, 1);
+
+        history(KIM, kimHome, scarf).andExpect(status().isNotFound());
+        timer(KIM, kimHome, scarf, "start").andExpect(status().isNotFound());
+        timer(KIM, kimHome, scarf, "stop").andExpect(status().isNotFound());
+        setTimer(KIM, kimHome, scarf, 0).andExpect(status().isNotFound());
+
+        mvc.perform(get("/api/counters/" + scarf).with(as(SAM, samHome)))
+                .andExpect(jsonPath("$.timerStartedAt").value(nullValue()));
+        history(SAM, samHome, scarf).andExpect(jsonPath("$", hasSize(1)));
+    }
+
+    @Test
+    void badTimerInputIsRefused() throws Exception {
+        String scarf = id(create(SAM, samHome, "Scarf"));
+        setTimer(SAM, samHome, scarf, -1).andExpect(status().isBadRequest());
+        mvc.perform(json(put("/api/counters/" + scarf + "/timer"), "{}").with(as(SAM, samHome)))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/counters/not-an-id/history").with(as(SAM, samHome))).andExpect(status().isBadRequest());
+        timer(SAM, samHome, "not-an-id", "start").andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void timerChangesTellTheHouseholdsOtherDevices() throws Exception {
+        String scarf = id(create(SAM, samHome, "Scarf"));
+        MvcResult stream = mvc.perform(get("/api/v1/events").with(as(SAM, samHome)))
+                .andExpect(request().asyncStarted()).andReturn();
+        timer(SAM, samHome, scarf, "start").andExpect(status().isOk());
+        timer(SAM, samHome, scarf, "stop").andExpect(status().isOk());
+        setTimer(SAM, samHome, scarf, 0).andExpect(status().isOk());
+
+        String updated = "data:{\"resource\":\"counters\",\"action\":\"updated\",\"id\":\"" + scarf + "\"}";
+        assertThat(sse(stream).split(java.util.regex.Pattern.quote(updated), -1)).hasSize(4);
+    }
+
     private ResultActions create(String email, String household, String title) throws Exception {
         return mvc.perform(json(post("/api/counters"), "{\"title\":\"" + title + "\"}").with(as(email, household)));
     }
@@ -277,6 +459,19 @@ class CountersTests {
 
     private ResultActions setCount(String email, String household, String id, int count) throws Exception {
         return mvc.perform(json(put("/api/counters/" + id + "/count"), "{\"count\":" + count + "}")
+                .with(as(email, household)));
+    }
+
+    private ResultActions history(String email, String household, String id) throws Exception {
+        return mvc.perform(get("/api/counters/" + id + "/history").with(as(email, household)));
+    }
+
+    private ResultActions timer(String email, String household, String id, String action) throws Exception {
+        return mvc.perform(json(post("/api/counters/" + id + "/timer/" + action), null).with(as(email, household)));
+    }
+
+    private ResultActions setTimer(String email, String household, String id, long totalTimeMs) throws Exception {
+        return mvc.perform(json(put("/api/counters/" + id + "/timer"), "{\"totalTimeMs\":" + totalTimeMs + "}")
                 .with(as(email, household)));
     }
 

@@ -12,11 +12,17 @@ tracking. It is the Java implementation of the API behind
 ## What it provides
 - Pattern CRUD endpoints (`PatternsController`) with DTOs for create/update
 - Progress tracking (upsert progress per pattern)
-- Row counters (`CountersController`, `/api/counters`): a title and a count, shared by the
+- Row counters (`CountersController`, `/api/counters`): a title, a count and a timer, shared by the
   household. `POST /api/counters/{id}/step` with `{"delta": 1}` or `-1` changes the count in one
-  atomic `$inc`, so taps from several devices all land, and a step down never takes it below 0.
+  atomic update, so taps from several devices all land, and a step down never takes it below 0.
   `PUT /api/counters/{id}/count` with `{"count": n}` (n ≥ 0) sets it outright: 0 resets the
   counter, and the old count undoes the reset. At most 200 per household.
+- Counter timer: `POST …/{id}/timer/start` and `…/timer/stop` (both idempotent; a stop adds the
+  session to `totalTimeMs`), and `PUT …/{id}/timer` with `{"totalTimeMs": n}` to reset it (0) or
+  undo the reset. `timerStartedAt` is set while it runs.
+- Counter history: `GET …/{id}/history`, newest first. Steps, count changes, timer sessions and
+  timer resets are recorded on the counter document (the newest 500), in the same update pipeline
+  as the change itself; the history is never sent with the counter.
 - Custom repositories on top of Spring Data MongoDB
 - Validation, including a custom `@ValidObjectId` validator for MongoDB ids
 - Global exception handling, CORS config, and request logging
